@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QAbstractItemView,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal, Slot, QUrl
+from PySide6.QtGui import QDesktopServices
+from core.bulk_processor import BulkProcessor
 from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -30,12 +32,43 @@ from PySide6.QtWidgets import (
 from ui.styles import APP_STYLE
 
 
+class ReceiptWorker(QThread):
+    progress = Signal(object)
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, records, parent=None):
+        super().__init__(parent)
+        self.records = records
+
+    def run(self):
+        try:
+            processor = BulkProcessor()
+
+            def report(summary):
+                self.progress.emit(summary)
+                if self.isInterruptionRequested():
+                    processor.stop()
+
+            if self.isInterruptionRequested():
+                self.completed.emit(dict(total=len(self.records), processed=0,
+                    successful=0, skipped=0, failed=0, stopped=True,
+                    output_folder="", errors=[]))
+                return
+            result = processor.process(self.records, progress_callback=report)
+            self.completed.emit(result)
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
 class Dashboard(QMainWindow):
 
     def __init__(self):
         super().__init__()
 
         self.excel_path = None
+        self.worker = None
+        self.output_folder = None
         self.db = DatabaseManager()
         self.excel_headers = []
         self.excel_records = []
@@ -163,13 +196,13 @@ class Dashboard(QMainWindow):
         )
         self.file_label.setObjectName("subtitle")
 
-        browse_button = QPushButton("Browse Excel File")
-        browse_button.clicked.connect(self.select_file)
+        self.browse_button = QPushButton("Browse Excel File")
+        self.browse_button.clicked.connect(self.select_file)
 
         upload_layout.addWidget(upload_title)
         upload_layout.addWidget(self.file_label)
         upload_layout.addWidget(
-            browse_button,
+            self.browse_button,
             alignment=Qt.AlignmentFlag.AlignCenter
         )
 
@@ -192,6 +225,8 @@ class Dashboard(QMainWindow):
 
         stats_layout.addWidget(total_card)
         stats_layout.addWidget(generated_card)
+        skipped_card, self.skipped_label = self.create_stat_card("Skipped", "0")
+        stats_layout.addWidget(skipped_card)
         stats_layout.addWidget(failed_card)
 
         layout.addLayout(stats_layout)
@@ -263,6 +298,11 @@ class Dashboard(QMainWindow):
         self.stop_button.setObjectName("stopButton")
         self.stop_button.setEnabled(False)
 
+        self.stop_button.clicked.connect(self.stop_generation)
+        self.output_button = QPushButton("Open Output Folder")
+        self.output_button.setEnabled(False)
+        self.output_button.clicked.connect(self.open_output_folder)
+        button_layout.addWidget(self.output_button)
         button_layout.addStretch()
         button_layout.addWidget(self.generate_button)
         button_layout.addWidget(self.stop_button)
@@ -331,6 +371,12 @@ class Dashboard(QMainWindow):
                     "No data records found in Excel file."
                 )
 
+            normalized = [" ".join(str(h).strip().lower().split()) for h in headers]
+            if "bene name" not in normalized:
+                raise ValueError("Required Excel column missing: Bene Name")
+            if len(set(normalized)) != len(normalized):
+                raise ValueError("Duplicate Excel column headers")
+
             self.excel_path = file_path
             self.excel_headers = headers
             self.excel_records = records
@@ -349,6 +395,9 @@ class Dashboard(QMainWindow):
 
             self.generated_label.setText("0")
             self.failed_label.setText("0")
+            self.skipped_label.setText("0")
+            self.output_folder = None
+            self.output_button.setEnabled(False)
 
             self.progress_bar.setValue(0)
 
@@ -435,10 +484,88 @@ class Dashboard(QMainWindow):
 
 
     def generate_receipts(self):
+        if self.worker is not None or not self.excel_records:
+            return
+        records = [dict(zip(self.excel_headers, row)) for row in self.excel_records]
+        self.generated_label.setText("0")
+        self.skipped_label.setText("0")
+        self.failed_label.setText("0")
+        self.progress_bar.setValue(0)
+        self.progress_label.setText("Generating draft receipts...")
+        self.output_folder = None
+        self.output_button.setEnabled(False)
+        self.generate_button.setEnabled(False)
+        self.browse_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        self.settings_page.setEnabled(False)
+        self.worker = ReceiptWorker(records, self)
+        self.worker.progress.connect(self.update_progress)
+        self.worker.completed.connect(self.generation_completed)
+        self.worker.failed.connect(self.generation_failed)
+        self.worker.finished.connect(self.worker_finished)
+        self.worker.start()
 
-        QMessageBox.information(
-            self,
-            "Receipt Generator",
-            "PDF generation engine will be connected "
-            "in the upcoming development step."
-        )
+    @Slot(object)
+    def update_progress(self, summary):
+        total = summary["total"]
+        processed = summary["processed"]
+        self.progress_bar.setValue(int(processed * 100 / total) if total else 0)
+        self.generated_label.setText(str(summary["successful"]))
+        self.skipped_label.setText(str(summary["skipped"]))
+        self.failed_label.setText(str(summary["failed"]))
+        prefix = "Stopping..." if self.worker and self.worker.isInterruptionRequested() else "Processing"
+        self.progress_label.setText(f"{prefix} {processed}/{total} records")
+        self.output_folder = summary.get("output_folder") or None
+
+    def stop_generation(self):
+        if self.worker is not None:
+            self.worker.requestInterruption()
+            self.stop_button.setEnabled(False)
+            self.progress_label.setText("Stopping after current record...")
+
+    @Slot(object)
+    def generation_completed(self, summary):
+        self.update_progress(summary)
+        status = "Stopped" if summary["stopped"] else "Completed"
+        self.progress_label.setText(f"{status}: {summary['processed']}/{summary['total']} processed")
+        self.stop_button.setEnabled(False)
+        message = (f"Generated: {summary['successful']}\n"
+                   f"Skipped: {summary['skipped']}\n"
+                   f"Failed: {summary['failed']}\n"
+                   f"Unprocessed: {summary['total'] - summary['processed']}\n"
+                   f"Output: {self.output_folder or 'None'}")
+        if summary.get("errors"):
+            message += "\n\nFirst errors:\n" + "\n".join(
+                f"Record {e['record']}: {e['error']}" for e in summary["errors"][:5])
+        QMessageBox.information(self, status, message)
+
+    @Slot(str)
+    def generation_failed(self, error):
+        self.progress_label.setText("Generation failed")
+        self.stop_button.setEnabled(False)
+        QMessageBox.critical(self, "Generation Error", error)
+
+    @Slot()
+    def worker_finished(self):
+        worker = self.worker
+        self.worker = None
+        self.generate_button.setEnabled(bool(self.excel_records))
+        self.browse_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        self.settings_page.setEnabled(True)
+        self.output_button.setEnabled(bool(self.output_folder))
+        if worker is not None:
+            worker.deleteLater()
+
+    def open_output_folder(self):
+        if self.output_folder:
+            folder = Path(self.output_folder).resolve()
+            if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                QMessageBox.warning(self, "Output Folder", "Unable to open output folder.")
+
+    def closeEvent(self, event):
+        if self.worker is not None:
+            self.stop_generation()
+            event.ignore()
+            return
+        super().closeEvent(event)

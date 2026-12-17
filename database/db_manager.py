@@ -14,17 +14,38 @@ APP_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = APP_DIR / "receipts.db"
 
-
 DEFAULT_SETTINGS = {
+    # Company Information
     "company_name": "FeeFlex",
     "gst_number": "24AAJCN5536E1ZJ",
     "support_mobile": "+91 7567574758",
     "support_email": "support@feeflex.in",
+
+    # Tutor Information
+    "beneficiary_id": "",
+    "beneficiary_name": "",
+    "bank_account": "",
+    "ifsc_code": "",
+    "pan_number": "",
+    "tutor_utr_number": "",
+    # Payment Information
+    "payment_method": "Credit Card",
+
+    # Service Information
     "service_name": "Tuition Fee",
+
+    # Tax Configuration
     "gst_rate": "18",
     "convenience_fee": "0",
-    "payment_method": "Credit Card",
+
+    # Invoice Configuration
+    "invoice_number_mode": "random",
+    "invoice_digits": "4",
+
+    # Footer
     "powered_by": "Nexasoft Technologies Pvt Ltd",
+
+    # Output Configuration
     "output_folder": str(
         Path.home() / "Documents" / "Receipts"
     ),
@@ -79,6 +100,13 @@ class DatabaseManager:
                     CREATE TABLE IF NOT EXISTS invoice_counter (
                         id INTEGER PRIMARY KEY CHECK (id = 1),
                         next_invoice_no INTEGER NOT NULL
+                    )
+                """)
+                
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS invoice_numbers (
+                        invoice_no INTEGER PRIMARY KEY,
+                        created_at TEXT DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
 

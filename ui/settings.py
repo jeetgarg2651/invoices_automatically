@@ -79,6 +79,20 @@ class SettingsPage(QWidget):
         )
 
         content_layout.addWidget(company_card)
+        
+        # Tutor Information
+        tutor_card = self.create_section(
+            "Tutor Information",
+               [("beneficiary_id", "Beneficiary ID"),
+                ("beneficiary_name", "Beneficiary Name"),
+                ("tutor_utr_number", "UTR Number"),
+                ("bank_account", "Bank Account Number"),
+                ("ifsc_code", "IFSC Code"),
+                ("pan_number", "PAN Number"),
+            ]
+        )
+
+        content_layout.addWidget(tutor_card)
 
         # Receipt Configuration
         receipt_card = self.create_section(
@@ -93,6 +107,20 @@ class SettingsPage(QWidget):
         )
 
         content_layout.addWidget(receipt_card)
+        
+        # Invoice Configuration
+        invoice_card = self.create_section(
+            "Invoice Configuration",
+            [
+                ("invoice_number_mode", "Number Mode"),
+                ("invoice_digits", "Minimum Digits"),
+            ]
+        )
+
+        self.fields["invoice_number_mode"].setReadOnly(True)
+        self.fields["invoice_digits"].setReadOnly(True)
+
+        content_layout.addWidget(invoice_card)
 
         # Output Configuration
         output_card = QFrame()
